@@ -761,6 +761,15 @@ void DeriveTests::symDerive(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hKey, C
 	CK_BYTE recoveredText[300];
 	CK_ULONG ulRecoveredTextLen;
 
+	// The KCV is the start of an encrypted block of zeros
+	CK_BYTE zeros[16] = { 0 };
+	rv = CRYPTOKI_F_PTR( C_EncryptInit(hSession,&mechEncrypt,hDerive) );
+	CPPUNIT_ASSERT(rv==CKR_OK);
+	ulCipherTextLen = sizeof(cipherText);
+	rv = CRYPTOKI_F_PTR( C_Encrypt(hSession,zeros,sizeof(zeros),cipherText,&ulCipherTextLen) );
+	CPPUNIT_ASSERT(rv==CKR_OK);
+	CPPUNIT_ASSERT(memcmp(check, cipherText, sizeof(check)) == 0);
+
 	rv = CRYPTOKI_F_PTR( C_EncryptInit(hSession,&mechEncrypt,hDerive) );
 	CPPUNIT_ASSERT(rv==CKR_OK);
 

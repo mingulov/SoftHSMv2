@@ -396,6 +396,36 @@ static CK_RV checkKeyLength(CK_KEY_TYPE keyType, size_t byteLen)
 	return CKR_OK;
 }
 
+// Get the key check value of a derived or decapsulated secret
+static bool getSecretKCV(CK_KEY_TYPE keyType, const ByteString& value, ByteString& kcv)
+{
+	SymmetricKey generic(value.size() * 8);
+	DESKey des(value.size() * 7);
+	AESKey aes(value.size() * 8);
+	SymmetricKey* key;
+
+	switch (keyType)
+	{
+		case CKK_GENERIC_SECRET:
+			key = &generic;
+			break;
+		case CKK_DES:
+		case CKK_DES2:
+		case CKK_DES3:
+			key = &des;
+			break;
+		case CKK_AES:
+			key = &aes;
+			break;
+		default:
+			return false;
+	}
+
+	if (!key->setKeyBits(value)) return false;
+	kcv = key->getKeyCheckValue();
+	return true;
+}
+
 // An attribute that C_GetAttributeValue would refuse with CKR_ATTRIBUTE_SENSITIVE
 // (PKCS#11 v3.2 Table 10, note 7): the secret parts of a secret or private key
 // that is sensitive or not extractable. A search must not match on it, or
@@ -9775,21 +9805,7 @@ CK_RV SoftHSM::C_EncapsulateKey
 					if (byteLen < secretValue.size())
 						secretValue.resize(byteLen);
 					// Get the KCV
-					switch (keyType)
-					{
-						case CKK_GENERIC_SECRET:
-							secret->setBitLen(byteLen * 8);
-							bOK = bOK && secret->setKeyBits(secretValue);
-							plainKCV = secret->getKeyCheckValue();
-							break;
-						case CKK_AES:
-							secret->setBitLen(byteLen * 8);
-							plainKCV = ((AESKey*)secret)->getKeyCheckValue();
-							break;
-						default:
-							bOK = false;
-							break;
-					}
+					bOK = bOK && getSecretKCV(keyType, secretValue, plainKCV);
 
 					if (isPrivate)
 					{
@@ -10103,21 +10119,7 @@ CK_RV SoftHSM::C_DecapsulateKey
 					if (byteLen < secretValue.size())
 						secretValue.resize(byteLen);
 					// Get the KCV
-					switch (keyType)
-					{
-						case CKK_GENERIC_SECRET:
-							secret->setBitLen(byteLen * 8);
-							bOK = bOK && secret->setKeyBits(secretValue);
-							plainKCV = secret->getKeyCheckValue();
-							break;
-						case CKK_AES:
-							secret->setBitLen(byteLen * 8);
-							plainKCV = ((AESKey*)secret)->getKeyCheckValue();
-							break;
-						default:
-							bOK = false;
-							break;
-					}
+					bOK = bOK && getSecretKCV(keyType, secretValue, plainKCV);
 
 					if (isPrivate)
 					{
@@ -13798,26 +13800,7 @@ CK_RV SoftHSM::deriveDH
 				}
 
 				// Get the KCV
-				switch (keyType)
-				{
-					case CKK_GENERIC_SECRET:
-						secret->setBitLen(byteLen * 8);
-						plainKCV = secret->getKeyCheckValue();
-						break;
-					case CKK_DES:
-					case CKK_DES2:
-					case CKK_DES3:
-						secret->setBitLen(byteLen * 7);
-						plainKCV = ((DESKey*)secret)->getKeyCheckValue();
-						break;
-					case CKK_AES:
-						secret->setBitLen(byteLen * 8);
-						plainKCV = ((AESKey*)secret)->getKeyCheckValue();
-						break;
-					default:
-						bOK = false;
-						break;
-				}
+				bOK = bOK && getSecretKCV(keyType, secretValue, plainKCV);
 
 				if (isPrivate)
 				{
@@ -14149,26 +14132,7 @@ CK_RV SoftHSM::deriveECDH
 				}
 
 				// Get the KCV
-				switch (keyType)
-				{
-					case CKK_GENERIC_SECRET:
-						secret->setBitLen(byteLen * 8);
-						plainKCV = secret->getKeyCheckValue();
-						break;
-					case CKK_DES:
-					case CKK_DES2:
-					case CKK_DES3:
-						secret->setBitLen(byteLen * 7);
-						plainKCV = ((DESKey*)secret)->getKeyCheckValue();
-						break;
-					case CKK_AES:
-						secret->setBitLen(byteLen * 8);
-						plainKCV = ((AESKey*)secret)->getKeyCheckValue();
-						break;
-					default:
-						bOK = false;
-						break;
-				}
+				bOK = bOK && getSecretKCV(keyType, secretValue, plainKCV);
 
 				if (isPrivate)
 				{
@@ -14501,26 +14465,7 @@ CK_RV SoftHSM::deriveEDDSA
 				}
 
 				// Get the KCV
-				switch (keyType)
-				{
-					case CKK_GENERIC_SECRET:
-						secret->setBitLen(byteLen * 8);
-						plainKCV = secret->getKeyCheckValue();
-						break;
-					case CKK_DES:
-					case CKK_DES2:
-					case CKK_DES3:
-						secret->setBitLen(byteLen * 7);
-						plainKCV = ((DESKey*)secret)->getKeyCheckValue();
-						break;
-					case CKK_AES:
-						secret->setBitLen(byteLen * 8);
-						plainKCV = ((AESKey*)secret)->getKeyCheckValue();
-						break;
-					default:
-						bOK = false;
-						break;
-				}
+				bOK = bOK && getSecretKCV(keyType, secretValue, plainKCV);
 
 				if (isPrivate)
 				{
@@ -15105,29 +15050,7 @@ CK_RV SoftHSM::deriveSymmetric
 				}
 
 				// Get the KCV
-				SymmetricKey* secret = new SymmetricKey();
-				secret->setKeyBits(secretValue);
-				switch (keyType)
-				{
-					case CKK_GENERIC_SECRET:
-						secret->setBitLen(byteLen * 8);
-						plainKCV = secret->getKeyCheckValue();
-						break;
-					case CKK_DES:
-					case CKK_DES2:
-					case CKK_DES3:
-						secret->setBitLen(byteLen * 7);
-						plainKCV = ((DESKey*)secret)->getKeyCheckValue();
-						break;
-					case CKK_AES:
-						secret->setBitLen(byteLen * 8);
-						plainKCV = ((AESKey*)secret)->getKeyCheckValue();
-						break;
-					default:
-						bOK = false;
-						break;
-				}
-				delete secret;
+				bOK = bOK && getSecretKCV(keyType, secretValue, plainKCV);
 
 				if (isPrivate)
 				{
