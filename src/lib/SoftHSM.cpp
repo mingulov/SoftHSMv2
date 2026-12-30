@@ -116,14 +116,30 @@
 
 #ifdef HAVE_CXX11
 
-std::unique_ptr<MutexFactory>* MutexFactory::instance = new std::unique_ptr<MutexFactory>();
-std::unique_ptr<SecureMemoryRegistry>* SecureMemoryRegistry::instance = new std::unique_ptr<SecureMemoryRegistry>();
-#if defined(WITH_OPENSSL)
-std::unique_ptr<OSSLCryptoFactory>* OSSLCryptoFactory::instance = new std::unique_ptr<OSSLCryptoFactory>();
-#else
-std::unique_ptr<BotanCryptoFactory>* BotanCryptoFactory::instance = new std::unique_ptr<BotanCryptoFactory>();
+#ifdef SOFTHSM_LSAN
+#include <sanitizer/lsan_interface.h>
 #endif
-std::unique_ptr<SoftHSM>* SoftHSM::instance = new std::unique_ptr<SoftHSM>();
+
+// The holders must outlive static teardown (#897). On dlclose the module
+// loses its references to them. Ignore just these roots in the LSan build.
+template <typename T>
+static std::unique_ptr<T>* newSingletonHolder()
+{
+	std::unique_ptr<T>* holder = new std::unique_ptr<T>();
+#ifdef SOFTHSM_LSAN
+	__lsan_ignore_object(holder);
+#endif
+	return holder;
+}
+
+std::unique_ptr<MutexFactory>* MutexFactory::instance = newSingletonHolder<MutexFactory>();
+std::unique_ptr<SecureMemoryRegistry>* SecureMemoryRegistry::instance = newSingletonHolder<SecureMemoryRegistry>();
+#if defined(WITH_OPENSSL)
+std::unique_ptr<OSSLCryptoFactory>* OSSLCryptoFactory::instance = newSingletonHolder<OSSLCryptoFactory>();
+#else
+std::unique_ptr<BotanCryptoFactory>* BotanCryptoFactory::instance = newSingletonHolder<BotanCryptoFactory>();
+#endif
+std::unique_ptr<SoftHSM>* SoftHSM::instance = newSingletonHolder<SoftHSM>();
 
 #else
 

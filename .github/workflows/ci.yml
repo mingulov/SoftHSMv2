@@ -103,6 +103,15 @@ jobs:
             name-suffix: " and DB object store"
             configure-options: --with-objectstore-backend-db --with-test-objectstore-backend=db
             cxxflags: -g -O2
+          # Memory errors and undefined behavior stop the tests
+          - version: "3.5.10"
+            sha256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+            dir: /usr/local/openssl-3.5
+            name-suffix: " and ASan and UBSan"
+            sanitizers: true
+            # A failed run-time probe must not silently disable the corresponding tests.
+            configure-options: --enable-ecc --enable-eddsa --enable-mldsa --enable-slhdsa --enable-mlkem --enable-sha3
+            cxxflags: -g -O2 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
     steps:
       - uses: actions/checkout@v6
       - name: Prepare
@@ -134,8 +143,18 @@ jobs:
           PKG_CONFIG_PATH: "${{ matrix.dir }}/lib64/pkgconfig"
         run: |
           set -x
+          if [ "${{ matrix.sanitizers }}" = "true" ]; then
+            export CFLAGS="$CXXFLAGS"
+            export CXXFLAGS="$CXXFLAGS -DSOFTHSM_LSAN"
+          fi
           ./autogen.sh
           ./configure --with-crypto-backend=openssl --with-openssl=${{ env.OPENSSL_INSTALL_DIR }} ${{ matrix.configure-options }}
+          if [ "${{ matrix.sanitizers }}" = "true" ]; then
+            # These features have no separate --enable options.
+            for feature in WITH_ED448 WITH_EDDSA_PREHASH WITH_EDDSA_CONTEXT; do
+              grep -w "^#define $feature" config.h
+            done
+          fi
           make -j$(nproc)
       - name: Test
         run: |
