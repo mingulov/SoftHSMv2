@@ -1,0 +1,3 @@
+# The module never frees its singletons, see OSSLCryptoFactory::instance and #897.
+# When the tools unload the module, they look like leaks of loadLibrary().
+leak:loadLibrary

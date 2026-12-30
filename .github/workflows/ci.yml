@@ -103,6 +103,12 @@ jobs:
             name-suffix: " and DB object store"
             configure-options: --with-objectstore-backend-db --with-test-objectstore-backend=db
             cxxflags: -g -O2
+          # Memory errors and undefined behavior stop the tests
+          - version: "3.5.10"
+            sha256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+            dir: /usr/local/openssl-3.5
+            name-suffix: " and ASan and UBSan"
+            cxxflags: -g -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined
     steps:
       - uses: actions/checkout@v6
       - name: Prepare
@@ -138,6 +144,8 @@ jobs:
           ./configure --with-crypto-backend=openssl --with-openssl=${{ env.OPENSSL_INSTALL_DIR }} ${{ matrix.configure-options }}
           make -j$(nproc)
       - name: Test
+        env:
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/.github/lsan.supp:print_suppressions=0
         run: |
           make check || (find . -name test-suite.log -exec cat {} \; && false)
 

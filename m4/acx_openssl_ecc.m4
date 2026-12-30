@@ -23,6 +23,9 @@ AC_DEFUN([ACX_OPENSSL_ECC],[
 					ec521 = EC_KEY_new_by_curve_name(NID_secp521r1);
 					if (ec256 == NULL || ec384 == NULL || ec521 == NULL)
 						return 1;
+					EC_KEY_free(ec256);
+					EC_KEY_free(ec384);
+					EC_KEY_free(ec521);
 					return 0;
 				}
 			]])
