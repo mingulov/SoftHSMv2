@@ -1,0 +1,116 @@
+name: pkcs11-check
+
+# pkcs11-check tests a PKCS#11 module: the standard, known answers and bad input. This job shows the
+# results and what changed since the last release. It does not fail when a test fails.
+
+on:
+  push:
+    branches:
+      - main
+      - pkcs11-check-action # Only for the trial in the fork
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux_sanitizers:
+    name: Linux with ASan and UBSan
+    runs-on: ubuntu-24.04
+    env:
+      OPENSSL_VERSION: "3.5.10"
+      OPENSSL_SHA256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+      OPENSSL_INSTALL_DIR: /usr/local/openssl-3.5
+      ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:verify_asan_link_order=0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Prepare
+        env:
+          LDFLAGS: "-Wl,-rpath,/usr/local/openssl-3.5/lib64 -L/usr/local/openssl-3.5/lib64"
+        run: |
+          set -x
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential zlib1g-dev autoconf libtool git
+          # Install OpenSSL from source
+          curl -L -O https://github.com/openssl/openssl/releases/download/openssl-${{ env.OPENSSL_VERSION }}/openssl-${{ env.OPENSSL_VERSION }}.tar.gz
+          echo "${OPENSSL_SHA256}  openssl-${{ env.OPENSSL_VERSION }}.tar.gz" | sha256sum -c -
+          tar -xf openssl-${{ env.OPENSSL_VERSION }}.tar.gz
+          cd openssl-${{ env.OPENSSL_VERSION }}
+          ./config shared zlib no-ssl3 no-weak-ssl-ciphers --prefix=${{ env.OPENSSL_INSTALL_DIR }} --openssldir=${{ env.OPENSSL_INSTALL_DIR }}
+          make -j$(nproc) > build.log
+          sudo make install_sw > install.log
+          cd ${{ env.OPENSSL_INSTALL_DIR }}
+          sudo ln -sf lib64 lib
+      - name: Build
+        env:
+          CFLAGS: -g -O1 -fsanitize=address,undefined
+          CXXFLAGS: -g -O1 -fsanitize=address,undefined
+          LDFLAGS: "-Wl,-rpath,/usr/local/openssl-3.5/lib64 -L/usr/local/openssl-3.5/lib64"
+          PKG_CONFIG_PATH: "/usr/local/openssl-3.5/lib64/pkgconfig"
+        run: |
+          git fetch -q --tags https://github.com/softhsm/SoftHSMv2.git
+          RELEASE=$(git describe --tags --abbrev=0 --exclude '*-*')
+          echo "RELEASE=$RELEASE" >> $GITHUB_ENV
+          git worktree add /tmp/old $RELEASE
+          git worktree add --detach /tmp/new
+          for dir in /tmp/old /tmp/new; do
+            cd $dir
+            ./autogen.sh
+            ./configure --with-crypto-backend=openssl --with-openssl=${{ env.OPENSSL_INSTALL_DIR }} --disable-p11-kit --prefix=$dir/install
+            make -j$(nproc) install
+            # Each worker tests with its own token
+            for n in 1 2 3; do
+              mkdir tokens$n
+              echo "directories.tokendir = $dir/tokens$n" > $n.conf
+              SOFTHSM2_CONF=$n.conf install/bin/softhsm2-util --init-token --slot 0 --label ci --so-pin 87654321 --pin 1234
+              printf '[[worker]]\nid = "%s"\nslot = 0\nenv = { SOFTHSM2_CONF = "%s" }\n' $n $dir/$n.conf >> workers.toml
+            done
+          done
+          # Python loads the module, so it needs the sanitizers and this OpenSSL from the start
+          echo "LD_LIBRARY_PATH=${{ env.OPENSSL_INSTALL_DIR }}/lib64" >> $GITHUB_ENV
+          echo "LD_PRELOAD=$(gcc -print-file-name=libubsan.so) $(gcc -print-file-name=libasan.so)" >> $GITHUB_ENV
+      # The last release is tested once, then its report comes from the cache
+      - name: Report of the last release
+        id: old
+        uses: actions/cache@v6
+        with:
+          path: old-report
+          key: pkcs11-check-${{ env.RELEASE }}-${{ hashFiles('.github/workflows/pkcs11-check.yml') }}
+      - name: Test the last release
+        id: test-old
+        if: steps.old.outputs.cache-hit != 'true'
+        uses: mingulov/pkcs11-check-action@feat/folded-summary
+        with:
+          module: /tmp/old/install/lib/softhsm/libsofthsm2.so
+          worker-config: /tmp/old/workers.toml
+          workers: 3
+          marker: not (stress or fuzz or slow)
+          fetch-data: wycheproof cctv acvp
+          profile: full
+          fail-on-findings: "false"
+          summary: "false"
+      - name: Keep its report
+        if: steps.old.outputs.cache-hit != 'true'
+        run: cp -r ${{ steps.test-old.outputs.report-dir }} old-report
+      - name: Test this version
+        uses: mingulov/pkcs11-check-action@feat/folded-summary
+        env:
+          UBSAN_OPTIONS: log_path=/tmp/ubsan
+        with:
+          module: /tmp/new/install/lib/softhsm/libsofthsm2.so
+          worker-config: /tmp/new/workers.toml
+          workers: 3
+          marker: not (stress or fuzz or slow)
+          fetch-data: wycheproof cctv acvp
+          profile: full
+          fail-on-findings: "false"
+          since: old-report
+          since-name: ${{ env.RELEASE }}
+      - name: Show undefined behavior
+        run: |
+          cat /tmp/ubsan* | grep 'runtime error' | sed 's/0x[0-9a-f]*/ADDRESS/; s/^/- /' | sort -u > undefined.txt || true
+          printf '<details><summary><b>Undefined behavior: %s places</b></summary>\n\n' $(wc -l < undefined.txt) >> $GITHUB_STEP_SUMMARY
+          cat undefined.txt >> $GITHUB_STEP_SUMMARY
+          printf '\n</details>\n' >> $GITHUB_STEP_SUMMARY
