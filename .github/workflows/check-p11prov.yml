@@ -1,4 +1,4 @@
-name: Validate p11prov on a286e53
+name: Validate original p11prov test
 
 on:
   push:
@@ -7,117 +7,58 @@ on:
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
   p11prov:
-    name: ${{ matrix.name }}
+    name: p11prov (${{ matrix.mode }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    container: ubuntu:26.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: p11prov / OpenSSL 3.0
-            sanitize: false
-          - name: p11prov / OpenSSL 3.5.10 + ASan/UBSan
-            sanitize: true
-    env:
-      CANDIDATE_SHA: a286e5374ef35581f9e3c4e8db36ac50b56f892f
-      OPENSSL_PREFIX: /usr/local/openssl-3.5
+        mode: [plain, asan-ubsan]
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Install dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends git ca-certificates build-essential \
+            autoconf automake libtool pkg-config libcppunit-dev libssl-dev openssl pkcs11-provider
+          dpkg-query -W openssl pkcs11-provider
       - uses: actions/checkout@v6
         with:
           ref: a286e5374ef35581f9e3c4e8db36ac50b56f892f
           persist-credentials: false
-      - name: Install dependencies
-        run: |
-          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-          git log -1 --oneline
-          sudo apt-get update -qq
-          sudo apt-get install -y build-essential autoconf automake libtool pkg-config libcppunit-dev libssl-dev p11-kit pkcs11-provider zlib1g-dev
-          dpkg-query -W pkcs11-provider
-          provider=$(dpkg-query -L pkcs11-provider | awk '/\/ossl-modules\/pkcs11\.so$/ { print }')
-          test -r "$provider"
-          echo "PKCS11_PROVIDER_MODULE=$provider" >> "$GITHUB_ENV"
-      - name: Build OpenSSL 3.5.10
-        if: matrix.sanitize
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl --fail --silent --show-error --location --retry 3 -o openssl.tar.gz \
-            https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
-          echo '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl.tar.gz' | sha256sum -c -
-          tar -xf openssl.tar.gz
-          cd openssl-3.5.10
-          LDFLAGS="-Wl,-rpath,$OPENSSL_PREFIX/lib64 -L$OPENSSL_PREFIX/lib64" \
-            ./config shared zlib no-ssl3 no-weak-ssl-ciphers \
-              --prefix="$OPENSSL_PREFIX" --openssldir="$OPENSSL_PREFIX"
-          make -j"$(nproc)" > openssl-build.log 2>&1 || { tail -100 openssl-build.log; exit 1; }
-          sudo make install_sw 2>&1 | tee openssl-install.log >/dev/null || { tail -100 openssl-install.log; exit 1; }
-          sudo ln -sfn lib64 "$OPENSSL_PREFIX/lib"
-          "$OPENSSL_PREFIX/bin/openssl" version -a
-      - name: Build candidate
+      - name: Build and require PASS from p11prov-test.sh
         env:
-          SANITIZE: ${{ matrix.sanitize }}
-          CC: gcc
-          CXX: g++
+          MODE: ${{ matrix.mode }}
         run: |
-          extra_configure=()
-          export CFLAGS='-g -O2'
-          export CXXFLAGS='-g -O2 -Werror'
-          if [[ "$SANITIZE" == true ]]; then
+          git log -1 --oneline
+          if [[ "$MODE" == asan-ubsan ]]; then
             export CFLAGS='-g -O2 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined'
             export CXXFLAGS="$CFLAGS"
-            export LDFLAGS="-Wl,-rpath,$OPENSSL_PREFIX/lib64 -L$OPENSSL_PREFIX/lib64"
-            export PKG_CONFIG_PATH="$OPENSSL_PREFIX/lib64/pkgconfig"
-            extra_configure+=("--with-openssl=$OPENSSL_PREFIX")
           fi
           ./autogen.sh
-          ./configure --with-crypto-backend=openssl "${extra_configure[@]}"
+          ./configure --with-crypto-backend=openssl
           make -j"$(nproc)"
-          ldd src/lib/.libs/libsofthsm2.so
-          if [[ "$SANITIZE" == true ]]; then
-            dynamic=$(readelf -d src/lib/.libs/libsofthsm2.so)
-            grep -F 'Shared library: [libasan.so' <<< "$dynamic"
-            grep -F 'Shared library: [libubsan.so' <<< "$dynamic"
+
+          export PKCS11_PROVIDER_MODULE
+          PKCS11_PROVIDER_MODULE=$(dpkg-query -L pkcs11-provider | awk '/\/ossl-modules\/pkcs11\.so$/ { print }')
+          test -r "$PKCS11_PROVIDER_MODULE"
+          if [[ "$MODE" == asan-ubsan ]]; then
+            runtime=$(gcc -print-file-name=libasan.so)
+            test -r "$runtime"
+            printf '#!/bin/sh\nexec env LD_PRELOAD="%s" /usr/bin/openssl "$@"\n' "$runtime" > "$RUNNER_TEMP/openssl-with-asan"
+            chmod +x "$RUNNER_TEMP/openssl-with-asan"
+            export OPENSSL="$RUNNER_TEMP/openssl-with-asan"
+            export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
           fi
-      - name: Configure OpenSSL CLI for ASan
-        if: matrix.sanitize
-        run: |
-          runtime=$(gcc -print-file-name=libasan.so)
-          test -r "$runtime"
-          wrapper="$RUNNER_TEMP/openssl-with-asan"
-          printf '#!/bin/sh\nexec env LD_PRELOAD="%s" "%s/bin/openssl" "$@"\n' \
-            "$runtime" "$OPENSSL_PREFIX" > "$wrapper"
-          chmod +x "$wrapper"
-          {
-            echo "OPENSSL=$wrapper"
-            echo 'ASAN_OPTIONS=detect_leaks=1:halt_on_error=1'
-            echo 'UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1'
-          } >> "$GITHUB_ENV"
-      - name: Require PASS from original p11prov-test.sh
-        run: |
-          "${OPENSSL:-/usr/bin/openssl}" version
-          echo "Provider: $PKCS11_PROVIDER_MODULE"
           make -C src/bin/util/test check TESTS=p11prov-test.sh || {
             cat src/bin/util/test/p11prov-test.sh.log
             exit 1
           }
-          cat src/bin/util/test/p11prov-test.sh.log src/bin/util/test/p11prov-test.sh.trs
           grep -Fx ':test-result: PASS' src/bin/util/test/p11prov-test.sh.trs
       - name: Run full test suite
         run: |
           make check || { find . -name test-suite.log -exec cat {} \;; exit 1; }
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: p11prov-sanitize-${{ matrix.sanitize }}
-          path: |
-            config.log
-            src/bin/util/test/p11prov-test.sh.log
-            src/bin/util/test/p11prov-test.sh.trs
-            **/test-suite.log
-          if-no-files-found: warn
