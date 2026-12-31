@@ -36,6 +36,10 @@
 #include <memory>
 #include <stddef.h>
 
+#ifdef SOFTHSM_LSAN
+#include <sanitizer/lsan_interface.h>
+#endif
+
 /*****************************************************************************
  Mutex implementation
  *****************************************************************************/
@@ -114,6 +118,10 @@ MutexFactory* MutexFactory::i()
 	if (!instance->get())
 	{
 		instance->reset(new MutexFactory());
+#ifdef SOFTHSM_LSAN
+		// The factory survives C_Finalize() and owns no heap allocations.
+		__lsan_ignore_object(instance->get());
+#endif
 	}
 
 	return instance->get();

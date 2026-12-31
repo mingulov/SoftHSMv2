@@ -79,8 +79,8 @@ std::auto_ptr<BotanCryptoFactory>* BotanCryptoFactory::instance = new std::auto_
 int main(int /*argc*/, char** /*argv*/)
 {
 #if defined(WITH_OPENSSL) && OPENSSL_VERSION_NUMBER >= 0x30000000L
-	OSSL_PROVIDER_load(NULL, "legacy");
-	OSSL_PROVIDER_load(NULL, "default");
+	OSSL_PROVIDER* legacyProvider = OSSL_PROVIDER_load(NULL, "legacy");
+	OSSL_PROVIDER* defaultProvider = OSSL_PROVIDER_load(NULL, "default");
 #endif
 
 	CppUnit::TestResult controller;
@@ -103,6 +103,11 @@ int main(int /*argc*/, char** /*argv*/)
 	consoleOutputter.write();
 
 	CryptoFactory::reset();
+
+#if defined(WITH_OPENSSL) && OPENSSL_VERSION_NUMBER >= 0x30000000L
+	OSSL_PROVIDER_unload(defaultProvider);
+	OSSL_PROVIDER_unload(legacyProvider);
+#endif
 
 	return result.wasSuccessful() ? 0 : 1;
 }
