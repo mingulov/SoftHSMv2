@@ -33,6 +33,8 @@ because of the PKCS#11 interface.
 
 ## Dependencies
 
+A compiler supporting C++11 or later is required.
+
 SoftHSM depends on a cryptographic library, which is selected with
 --with-crypto-backend:
 

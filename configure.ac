@@ -56,7 +56,7 @@ CXXFLAGS="${CXXFLAGS} -D_FILE_OFFSET_BITS=64"
 ACX_PEDANTIC
 ACX_STRICT
 ACX_64BIT
-AX_CXX_COMPILE_STDCXX_11([noext],[optional])
+AX_CXX_COMPILE_STDCXX_11([noext],[mandatory])
 
 # Check for libraries (-ldl can be required by OpenSSL too)
 ACX_DLOPEN
