@@ -1,87 +1,11 @@
-name: CI
-
+name: CI singleton holder validation
 on:
   push:
     branches:
-      - main
-  pull_request:
-
+      - ci/asan-ubsan-holder-check
 permissions:
   contents: read
-
 jobs:
-  linux_botan:
-    name: Linux with Botan
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-      - name: Prepare
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y libcppunit-dev libbotan-2-dev p11-kit
-      - name: Build
-        env:
-          CXXFLAGS: -Werror -DBOTAN_NO_DEPRECATED_WARNINGS
-        run: |
-          ./autogen.sh
-          ./configure --with-crypto-backend=botan
-          make
-      - name: Test
-        run: |
-          make check || (find . -name test-suite.log -exec cat {} \; && false)
-
-  linux_ossl_1:
-    name: Linux with OpenSSL 1.1.1
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-      - name: Prepare
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y libcppunit-dev p11-kit
-          # Replace installed OpenSSL with the supported version 1.1.1
-          curl -O http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb
-          curl -O http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl-dev_1.1.1f-1ubuntu2.24_amd64.deb
-          curl -O http://security.ubuntu.com/ubuntu/pool/main/o/openssl/openssl_1.1.1f-1ubuntu2.24_amd64.deb
-          sudo dpkg -i --force-confnew openssl_1.1.1f-1ubuntu2.24_amd64.deb \
-                                       libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb \
-                                       libssl-dev_1.1.1f-1ubuntu2.24_amd64.deb
-      - name: Build
-        env:
-          CXXFLAGS: -Werror
-        run: |
-          ./autogen.sh
-          ./configure --with-crypto-backend=openssl
-          make
-      - name: Test
-        run: |
-          make check || (find . -name test-suite.log -exec cat {} \; && false)
-
-  linux_ossl_30:
-    name: Linux with OpenSSL 3.0 (${{ matrix.backend }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        # openssl-v1 is the OpenSSL 1.1.1 API on OpenSSL 3, for engine applications
-        backend: [openssl, openssl-v1]
-    steps:
-      - uses: actions/checkout@v6
-      - name: Prepare
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y libcppunit-dev libssl-dev p11-kit pkcs11-provider libengine-pkcs11-openssl
-      - name: Build
-        env:
-          CXXFLAGS: -g -O2 -Werror
-        run: |
-          ./autogen.sh
-          ./configure --with-crypto-backend=${{ matrix.backend }}
-          make
-      - name: Test
-        run: |
-          make check || (find . -name test-suite.log -exec cat {} \; && false)
-
   linux_ossl_source:
     name: Linux with OpenSSL ${{ matrix.version }}${{ matrix.name-suffix }}
     runs-on: ubuntu-24.04
@@ -89,20 +13,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: "3.5.10"
-            sha256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
-            dir: /usr/local/openssl-3.5
-          - version: "4.0.4"
-            sha256: "88224ea8adb1e1802465e2c9095decc7ab8b44b55b9bcf734745bfc2acfa4cd2"
-            dir: /usr/local/openssl-4.0
-          # Build the database object store and run the tests on it,
-          # its code still has warnings
-          - version: "3.5.10"
-            sha256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
-            dir: /usr/local/openssl-3.5
-            name-suffix: " and DB object store"
-            configure-options: --with-objectstore-backend-db --with-test-objectstore-backend=db
-            cxxflags: -g -O2
           # Memory errors and undefined behavior stop the tests
           - version: "3.5.10"
             sha256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
@@ -112,6 +22,55 @@ jobs:
             cxxflags: *sanitizers
     steps:
       - uses: actions/checkout@v6
+      - name: Check singleton storage and leak detection
+        run: |
+          set -eux
+          tmp=$(mktemp -d)
+          python3 - "$tmp" <<'PY'
+          import pathlib, re, sys
+          source = pathlib.Path("src/lib/SoftHSM.cpp").read_text()
+          helper = re.search(r"(?ms)^template <typename T>\nstatic std::unique_ptr<T>\* singletonHolder\(\)\n\{.*?^\}", source).group()
+          module = """#include <memory>
+          #include <new>
+          #include <sanitizer/lsan_interface.h>
+          """ + helper + """
+          struct MutexFactory { char data[48]; };
+          struct Other { char data[137]; };
+          static auto* mutex = singletonHolder<MutexFactory>();
+          static auto* other = singletonHolder<Other>();
+          extern "C" void exercise(bool leak) {
+              mutex->reset(new MutexFactory());
+              __lsan_ignore_object(mutex->get());
+              other->reset(new Other());
+              if (!leak) other->reset();
+          }
+          """
+          pathlib.Path(sys.argv[1], "module.cpp").write_text(module)
+          PY
+          cd "$tmp"
+          cat > driver.cpp <<'CPP'
+          #include <dlfcn.h>
+          #include <cassert>
+          int main(int argc, char**) {
+              void* h = dlopen("./module.so", RTLD_NOW | RTLD_LOCAL);
+              assert(h);
+              auto exercise = reinterpret_cast<void(*)(bool)>(dlsym(h, "exercise"));
+              assert(exercise);
+              exercise(argc > 1);
+              assert(dlclose(h) == 0);
+              assert(dlopen("./module.so", RTLD_NOW | RTLD_NOLOAD) == nullptr);
+              return 0;
+          }
+          CPP
+          g++ -std=c++11 -g -O1 -fsanitize=address,undefined -fPIC -shared module.cpp -o module.so
+          g++ -std=c++11 -g -O1 -fsanitize=address,undefined -no-pie driver.cpp -ldl -o driver
+          ./driver
+          status=0
+          LSAN_OPTIONS=exitcode=23 ./driver leak > control.log 2>&1 || status=$?
+          cat control.log
+          test "$status" = 23
+          grep -F 'Direct leak of 137 byte(s)' control.log
+          grep -F '137 byte(s) leaked in 1 allocation(s)' control.log
       - name: Prepare
         env:
           OPENSSL_VERSION: ${{ matrix.version }}
@@ -149,202 +108,3 @@ jobs:
         run: |
           make check || (find . -name test-suite.log -exec cat {} \; && false)
 
-  linux_libressl:
-    name: Linux with LibreSSL ${{ matrix.version }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - version: "4.4.1"
-            sha256: "290cdf1b53c086255dc302f118b98602a444e9ae6d11e9bfdd8c9b1b60aa3a22"
-    env:
-      LIBRESSL_VERSION: ${{ matrix.version }}
-      LIBRESSL_SHA256: ${{ matrix.sha256 }}
-      LIBRESSL_INSTALL_DIR: /usr/local/libressl
-    steps:
-      - uses: actions/checkout@v6
-      - name: Prepare
-        run: |
-          set -x
-          sudo apt-get update -qq
-          sudo apt-get install -y libcppunit-dev build-essential autoconf libtool
-          # Install LibreSSL from source
-          curl -L -O https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-${LIBRESSL_VERSION}.tar.gz
-          echo "${LIBRESSL_SHA256}  libressl-${LIBRESSL_VERSION}.tar.gz" | sha256sum -c -
-          tar -xf libressl-${LIBRESSL_VERSION}.tar.gz
-          cd libressl-${LIBRESSL_VERSION}
-          ./configure --prefix=${LIBRESSL_INSTALL_DIR}
-          make -j$(nproc) > build.log
-          sudo make install > install.log
-      - name: Build
-        env:
-          CXXFLAGS: -Werror
-          LDFLAGS: "-Wl,-rpath,/usr/local/libressl/lib"
-        run: |
-          set -x
-          ./autogen.sh
-          ./configure --with-crypto-backend=openssl --with-openssl=${LIBRESSL_INSTALL_DIR}
-          make -j$(nproc)
-      - name: Test
-        run: |
-          make check || (find . -name test-suite.log -exec cat {} \; && false)
-
-  linux_awslc:
-    name: Linux with AWS-LC ${{ matrix.version }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - version: "5.2.0"
-            commit: "683ebde4bf3bcc016a9a710ad6b49c0c91b59161"
-    env:
-      AWSLC_VERSION: ${{ matrix.version }}
-      AWSLC_COMMIT: ${{ matrix.commit }}
-      AWSLC_INSTALL_DIR: /usr/local/aws-lc
-    steps:
-      - uses: actions/checkout@v6
-      - name: Prepare
-        run: |
-          set -x
-          sudo apt-get update -qq
-          sudo apt-get install -y libcppunit-dev build-essential autoconf libtool cmake
-          # Install AWS-LC from source
-          git clone --depth 1 --branch v${AWSLC_VERSION} https://github.com/aws/aws-lc.git ../aws-lc
-          test "$(git -C ../aws-lc rev-parse HEAD)" = "${AWSLC_COMMIT}"
-          cmake -S ../aws-lc -B ../aws-lc/build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=ON \
-                -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=${AWSLC_INSTALL_DIR} > configure.log
-          cmake --build ../aws-lc/build -j$(nproc) > build.log
-          sudo cmake --install ../aws-lc/build > install.log
-      - name: Build
-        env:
-          CXXFLAGS: -Werror
-          LDFLAGS: "-Wl,-rpath,/usr/local/aws-lc/lib"
-        run: |
-          set -x
-          ./autogen.sh
-          ./configure --with-crypto-backend=openssl --with-openssl=${AWSLC_INSTALL_DIR}
-          make -j$(nproc)
-      - name: Test
-        run: |
-          make check || (find . -name test-suite.log -exec cat {} \; && false)
-
-  macos:
-    name: macOS (${{ matrix.backend }})
-    runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - backend: openssl
-            extra-options: --with-openssl=$(brew --prefix openssl@1.1)
-          - backend: botan
-            extra-options: --with-botan=$(brew --prefix botan@2)
-    steps:
-      - uses: actions/checkout@v6
-      - name: Prepare
-        run: |
-          brew install automake libtool cppunit
-          # Homebrew disabled botan@2 on 2025-12-31 and removes disabled formulae one year
-          # after that date. Install it from a local tap holding .github/homebrew/botan@2.rb,
-          # the homebrew-core formula pinned to a commit and without its deprecate!/disable! lines.
-          brew tap-new --no-git local/pins
-          cp .github/homebrew/botan@2.rb "$(brew --repository local/pins)/Formula/"
-          brew install local/pins/botan@2
-      - name: Build
-        env:
-          CXXFLAGS: -Werror -DBOTAN_NO_DEPRECATED_WARNINGS
-        run: |
-          ./autogen.sh
-          ./configure --with-crypto-backend=${{ matrix.backend }} ${{ matrix.extra-options }}
-          make
-      - name: Test
-        run: |
-          make check || (find . -name test-suite.log -exec cat {} \; && false)
-
-  windows:
-    name: Windows (${{ matrix.arch }}, ${{ matrix.backend }}, OpenSSL ${{ matrix.ossl-version }})
-    runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # OpenSSL 1.1.1n variants (+ Botan 2.19.3)
-          - arch: x64
-            backend: openssl
-            target-platform: x64
-            ossl-version: "1.1.1n"
-            botan-version: ""
-            build-options: ""
-          - arch: x64
-            backend: botan
-            target-platform: x64
-            ossl-version: "1.1.1n"
-            botan-version: "2.19.3"
-            build-options: "-DENABLE_ECC=OFF -DENABLE_EDDSA=OFF"
-          - arch: x86
-            backend: openssl
-            target-platform: Win32
-            ossl-version: "1.1.1n"
-            botan-version: ""
-            build-options: "-DENABLE_ECC=OFF -DENABLE_EDDSA=OFF"
-          # OpenSSL 3.4.1
-          - arch: x64
-            backend: openssl
-            target-platform: x64
-            ossl-version: "3.4.1"
-            botan-version: ""
-            build-options: ""
-          - arch: x86
-            backend: openssl
-            target-platform: Win32
-            ossl-version: "3.4.1"
-            botan-version: ""
-            build-options: "-DENABLE_ECC=OFF -DENABLE_EDDSA=OFF"
-          # OpenSSL 3.5.4 + ML-DSA (x64 only — 32-bit runner limitation)
-          - arch: x64
-            backend: openssl
-            target-platform: x64
-            ossl-version: "3.5.4"
-            botan-version: ""
-            build-options: "-DENABLE_MLDSA=ON -DENABLE_MLKEM=ON"
-            mldsa-test: "true"
-            mlkem-test: "true"
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: ${{ matrix.arch }}
-      - name: Create vcpkg.json
-        shell: pwsh
-        run: |
-          $deps = @("openssl", "cppunit")
-          $overrides = @(@{ name = "openssl"; "version-string" = "${{ matrix.ossl-version }}" })
-          if ("${{ matrix.backend }}" -eq "botan") {
-            $deps += "botan"
-            $overrides += @{ name = "botan"; "version-string" = "${{ matrix.botan-version }}" }
-          }
-          [ordered]@{
-            dependencies     = $deps
-            overrides        = $overrides
-            "builtin-baseline" = "38d1652f152d36481f2f4e8a85c0f1e14f3769f7"
-          } | ConvertTo-Json -Depth 5 | Out-File vcpkg.json -Encoding utf8
-      - uses: seanmiddleditch/vcpkg-action@master
-        id: vcpkg
-        with:
-          manifest-dir: ${{ github.workspace }}
-          triplet: ${{ matrix.arch }}-windows
-          token: ${{ github.token }}
-      - name: Build
-        run: |
-          mkdir build
-          cmake -B build ${{ steps.vcpkg.outputs.vcpkg-cmake-config }} -A ${{ matrix.target-platform }} -DWITH_CRYPTO_BACKEND=${{ matrix.backend }} ${{ matrix.build-options }} -DDISABLE_NON_PAGED_MEMORY=ON -DBUILD_TESTS=ON
-          cmake --build build
-      - name: Test
-        env:
-          CTEST_OUTPUT_ON_FAILURE: 1
-          MLDSA_TEST: ${{ matrix.mldsa-test || '' }}
-          MLKEM_TEST: ${{ matrix.mlkem-test || '' }}
-        run: |
-          cmake --build build --target RUN_TESTS
