@@ -9,17 +9,19 @@ permissions:
 
 jobs:
   p11prov:
-    name: p11prov (${{ matrix.mode }})
+    name: ${{ matrix.build }} (${{ matrix.mode }})
     runs-on: ubuntu-24.04
     container: ubuntu:26.04
     strategy:
       fail-fast: false
       matrix:
         mode: [plain, asan-ubsan]
+        build: [autotools, cmake]
     defaults:
       run:
         shell: bash
     env:
+      BUILD_SYSTEM: ${{ matrix.build }}
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
@@ -27,13 +29,13 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y --no-install-recommends git ca-certificates build-essential \
-            autoconf automake libtool pkg-config libcppunit-dev libssl-dev openssl meson ninja-build
+            autoconf automake libtool pkg-config libcppunit-dev libssl-dev openssl meson ninja-build cmake
           gcc --version
           g++ --version
           openssl version -a
       - uses: actions/checkout@v6
         with:
-          ref: 1bbf2b805e0f18b127d8b918051c9b77ae7c5109
+          ref: 6b1a65174f22d9f1ce4d46b091aed879a9f67795
           persist-credentials: false
       - name: Build external pkcs11-provider
         env:
@@ -60,10 +62,18 @@ jobs:
             CFLAGS="$CFLAGS -fsanitize=address,undefined -fno-sanitize-recover=undefined"
           fi
           export CXXFLAGS="$CFLAGS"
-          ./autogen.sh
-          ./configure --with-crypto-backend=openssl
-          cat config.h
-          make -j"$(nproc)"
+          if [[ "$BUILD_SYSTEM" == cmake ]]; then
+            cmake -S . -B build -DBUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug \
+              "-DCMAKE_C_FLAGS=$CFLAGS" "-DCMAKE_CXX_FLAGS=$CXXFLAGS" \
+              -DENABLE_MLDSA=ON -DENABLE_MLKEM=ON -DENABLE_SLHDSA=ON -DENABLE_P11_KIT=OFF
+            cat build/config.h
+            cmake --build build --parallel "$(nproc)"
+          else
+            ./autogen.sh
+            ./configure --with-crypto-backend=openssl
+            cat config.h
+            make -j"$(nproc)"
+          fi
       - name: Configure OpenSSL test executable
         env:
           MODE: ${{ matrix.mode }}
@@ -90,23 +100,37 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Require PASS from original p11prov-test.sh
         run: |
-          make -C src/bin/util/test check TESTS=p11prov-test.sh || {
-            cat src/bin/util/test/p11prov-test.sh.log "$OPENSSL_STATUS_LOG"
-            exit 1
-          }
-          cat src/bin/util/test/p11prov-test.sh.log "$OPENSSL_STATUS_LOG"
-          grep -Fx ':test-result: PASS' src/bin/util/test/p11prov-test.sh.trs
+          if [[ "$BUILD_SYSTEM" == cmake ]]; then
+            ctest --test-dir build --verbose -R '^softhsm2utiltest-p11prov$' | tee p11prov-ctest.log
+            grep -E 'softhsm2utiltest-p11prov [.]+ +Passed' p11prov-ctest.log
+          else
+            make -C src/bin/util/test check TESTS=p11prov-test.sh || {
+              cat src/bin/util/test/p11prov-test.sh.log "$OPENSSL_STATUS_LOG"
+              exit 1
+            }
+            cat src/bin/util/test/p11prov-test.sh.log
+            grep -Fx ':test-result: PASS' src/bin/util/test/p11prov-test.sh.trs
+          fi
+          cat "$OPENSSL_STATUS_LOG"
       - name: Run full test suite
         run: |
-          make -k -j4 check || { find . -name test-suite.log -exec cat {} \;; exit 1; }
+          if [[ "$BUILD_SYSTEM" == cmake ]]; then
+            ctest --test-dir build --output-on-failure --parallel 4
+          else
+            make -k -j4 check || { find . -name test-suite.log -exec cat {} \;; exit 1; }
+          fi
       - name: Save logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: results-${{ matrix.mode }}
+          name: results-${{ matrix.build }}-${{ matrix.mode }}
           path: |
             config.h
             config.log
+            build/config.h
+            build/CMakeFiles/CMakeConfigureLog.yaml
+            build/Testing/Temporary/LastTest.log
+            p11prov-ctest.log
             **/test-suite.log
             **/p11prov-test.sh.log
             **/p11prov-test.sh.trs
