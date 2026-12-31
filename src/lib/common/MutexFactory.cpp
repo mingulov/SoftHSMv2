@@ -33,12 +33,8 @@
 #include "config.h"
 #include "MutexFactory.h"
 #include "osmutex.h"
-#include <memory>
+#include <new>
 #include <stddef.h>
-
-#ifdef SOFTHSM_LSAN
-#include <sanitizer/lsan_interface.h>
-#endif
 
 /*****************************************************************************
  Mutex implementation
@@ -115,16 +111,14 @@ MutexFactory::~MutexFactory()
 // Return the one-and-only instance
 MutexFactory* MutexFactory::i()
 {
-	if (!instance->get())
-	{
-		instance->reset(new MutexFactory());
-#ifdef SOFTHSM_LSAN
-		// The factory survives C_Finalize() and owns no heap allocations.
-		__lsan_ignore_object(instance->get());
+	// Mutex callbacks must remain available during static teardown (#897).
+#ifdef HAVE_CXX11
+	alignas(MutexFactory) static unsigned char storage[sizeof(MutexFactory)];
+	static MutexFactory* const factory = ::new (storage) MutexFactory();
+#else
+	static MutexFactory* const factory = new MutexFactory();
 #endif
-	}
-
-	return instance->get();
+	return factory;
 }
 
 // Get a mutex instance

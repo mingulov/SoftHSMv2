@@ -18,7 +18,7 @@ jobs:
             sha256: "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
             dir: /usr/local/openssl-3.5
             name-suffix: " and ASan and UBSan"
-            cflags: &sanitizers -g -O2 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined -DSOFTHSM_LSAN
+            cflags: &sanitizers -g -O2 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
             cxxflags: *sanitizers
     steps:
       - uses: actions/checkout@v6
