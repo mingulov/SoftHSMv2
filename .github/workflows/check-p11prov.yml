@@ -24,8 +24,8 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y --no-install-recommends git ca-certificates build-essential \
-            autoconf automake libtool pkg-config libcppunit-dev libssl-dev openssl pkcs11-provider
-          dpkg-query -W openssl pkcs11-provider
+            autoconf automake libtool pkg-config libcppunit-dev libssl-dev openssl meson ninja-build
+          openssl version
       - uses: actions/checkout@v6
         with:
           ref: a286e5374ef35581f9e3c4e8db36ac50b56f892f
@@ -34,7 +34,17 @@ jobs:
         env:
           MODE: ${{ matrix.mode }}
         run: |
-          git log -1 --oneline
+          provider="$RUNNER_TEMP/pkcs11-provider"
+          git clone --quiet --depth=1 --branch v1.2.0 https://github.com/latchset/pkcs11-provider.git "$provider"
+          test "$(git -C "$provider" rev-parse HEAD)" = c7a5c8b62a0ff012b16574f01651254ef7e664ee
+          meson_options=()
+          if [[ "$MODE" == asan-ubsan ]]; then
+            # The provider must avoid RTLD_DEEPBIND when loading an ASan module.
+            meson_options+=(-Db_sanitize=address -Db_lundef=false)
+          fi
+          meson setup "$provider/build" "$provider" "${meson_options[@]}"
+          ninja -C "$provider/build" src/pkcs11.so
+          export PKCS11_PROVIDER_MODULE="$provider/build/src/pkcs11.so"
           if [[ "$MODE" == asan-ubsan ]]; then
             export CFLAGS='-g -O2 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined'
             export CXXFLAGS="$CFLAGS"
@@ -43,9 +53,6 @@ jobs:
           ./configure --with-crypto-backend=openssl
           make -j"$(nproc)"
 
-          export PKCS11_PROVIDER_MODULE
-          PKCS11_PROVIDER_MODULE=$(dpkg-query -L pkcs11-provider | awk '/\/ossl-modules\/pkcs11\.so$/ { print }')
-          test -r "$PKCS11_PROVIDER_MODULE"
           if [[ "$MODE" == asan-ubsan ]]; then
             runtime=$(gcc -print-file-name=libasan.so)
             test -r "$runtime"
@@ -54,11 +61,9 @@ jobs:
             export OPENSSL="$RUNNER_TEMP/openssl-with-asan"
             export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
           fi
-          make -C src/bin/util/test check TESTS=p11prov-test.sh || {
+          PKCS11_PROVIDER_DEBUG=level:1 make -C src/bin/util/test check TESTS=p11prov-test.sh || {
             cat src/bin/util/test/p11prov-test.sh.log
             exit 1
           }
           grep -Fx ':test-result: PASS' src/bin/util/test/p11prov-test.sh.trs
-      - name: Run full test suite
-        run: |
           make check || { find . -name test-suite.log -exec cat {} \;; exit 1; }
