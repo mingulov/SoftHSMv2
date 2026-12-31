@@ -22,55 +22,6 @@ jobs:
             cxxflags: *sanitizers
     steps:
       - uses: actions/checkout@v6
-      - name: Check singleton storage and leak detection
-        run: |
-          set -eux
-          tmp=$(mktemp -d)
-          python3 - "$tmp" <<'PY'
-          import pathlib, re, sys
-          source = pathlib.Path("src/lib/SoftHSM.cpp").read_text()
-          helper = re.search(r"(?ms)^template <typename T>\nstatic std::unique_ptr<T>\* singletonHolder\(\)\n\{.*?^\}", source).group()
-          module = """#include <memory>
-          #include <new>
-          #include <sanitizer/lsan_interface.h>
-          """ + helper + """
-          struct MutexFactory { char data[48]; };
-          struct Other { char data[137]; };
-          static auto* mutex = singletonHolder<MutexFactory>();
-          static auto* other = singletonHolder<Other>();
-          extern "C" void exercise(bool leak) {
-              mutex->reset(new MutexFactory());
-              __lsan_ignore_object(mutex->get());
-              other->reset(new Other());
-              if (!leak) other->reset();
-          }
-          """
-          pathlib.Path(sys.argv[1], "module.cpp").write_text(module)
-          PY
-          cd "$tmp"
-          cat > driver.cpp <<'CPP'
-          #include <dlfcn.h>
-          #include <cassert>
-          int main(int argc, char**) {
-              void* h = dlopen("./module.so", RTLD_NOW | RTLD_LOCAL);
-              assert(h);
-              auto exercise = reinterpret_cast<void(*)(bool)>(dlsym(h, "exercise"));
-              assert(exercise);
-              exercise(argc > 1);
-              assert(dlclose(h) == 0);
-              assert(dlopen("./module.so", RTLD_NOW | RTLD_NOLOAD) == nullptr);
-              return 0;
-          }
-          CPP
-          g++ -std=c++11 -g -O1 -fsanitize=address,undefined -fPIC -shared module.cpp -o module.so
-          g++ -std=c++11 -g -O1 -fsanitize=address,undefined -no-pie driver.cpp -ldl -o driver
-          ./driver
-          status=0
-          LSAN_OPTIONS=exitcode=23 ./driver leak > control.log 2>&1 || status=$?
-          cat control.log
-          test "$status" = 23
-          grep -F 'Direct leak of 137 byte(s)' control.log
-          grep -F '137 byte(s) leaked in 1 allocation(s)' control.log
       - name: Prepare
         env:
           OPENSSL_VERSION: ${{ matrix.version }}
@@ -104,7 +55,56 @@ jobs:
           ./autogen.sh
           ./configure --with-crypto-backend=openssl --with-openssl=${{ env.OPENSSL_INSTALL_DIR }} ${{ matrix.configure-options }}
           make -j$(nproc)
+      - name: Check repeated loading of the real module
+        run: |
+          set -eux
+          mkdir -p "$RUNNER_TEMP/tokens"
+          export SOFTHSM2_CONF="$RUNNER_TEMP/check.conf"
+          echo "directories.tokendir = $RUNNER_TEMP/tokens" > "$SOFTHSM2_CONF"
+          cat > "$RUNNER_TEMP/reload.cpp" <<'CPP'
+          #include <cassert>
+          #include <dlfcn.h>
+          #include <cstdio>
+          using Call = unsigned long (*)(void *);
+          int main(int argc, char **argv) {
+              assert(argc == 2);
+              for (int i = 0; i != 3; ++i) {
+                  void *h = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+                  if (!h) { std::fprintf(stderr, "%s\n", dlerror()); return 2; }
+                  auto init = reinterpret_cast<Call>(dlsym(h, "C_Initialize"));
+                  auto fini = reinterpret_cast<Call>(dlsym(h, "C_Finalize"));
+                  assert(init && fini);
+                  for (int j = 0; j != 2; ++j) {
+                      assert(init(nullptr) == 0);
+                      assert(fini(nullptr) == 0);
+                  }
+                  assert(dlclose(h) == 0);
+                  assert(dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD) == nullptr);
+              }
+          }
+          CPP
+          g++ -std=c++11 -g -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined -no-pie "$RUNNER_TEMP/reload.cpp" -ldl -o "$RUNNER_TEMP/reload"
+          "$RUNNER_TEMP/reload" "$PWD/src/lib/.libs/libsofthsm2.so"
       - name: Test
+        if: always() && hashFiles('config.h') != ''
         run: |
           make check || (find . -name test-suite.log -exec cat {} \; && false)
 
+      - name: Require LSan to detect a missed registry reset after unload
+        if: always() && hashFiles('config.h') != ''
+        run: |
+          set -eux
+          mkdir -p "$RUNNER_TEMP/control-tokens"
+          export SOFTHSM2_CONF="$RUNNER_TEMP/control.conf"
+          echo "directories.tokendir = $RUNNER_TEMP/control-tokens" > "$SOFTHSM2_CONF"
+          tool=(src/bin/util/softhsm2-util --module "$PWD/src/lib/.libs/libsofthsm2.so" --show-slots)
+          "${tool[@]}"
+          test "$(grep -Fc 'SecureMemoryRegistry::reset();' src/lib/SoftHSM.cpp)" -eq 1
+          sed -i '/SecureMemoryRegistry::reset();/d' src/lib/SoftHSM.cpp
+          make -C src/lib -j"$(nproc)" > "$RUNNER_TEMP/rebuild.log"
+          status=0
+          LSAN_OPTIONS=exitcode=23 "${tool[@]}" > "$RUNNER_TEMP/missed-reset.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/missed-reset.log"
+          test "$status" = 23
+          grep -F 'LeakSanitizer: detected memory leaks' "$RUNNER_TEMP/missed-reset.log"
+          grep -F 'Direct leak of' "$RUNNER_TEMP/missed-reset.log"
