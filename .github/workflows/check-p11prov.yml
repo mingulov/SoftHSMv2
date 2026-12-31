@@ -2,7 +2,7 @@ name: Validate original p11prov test
 
 on:
   push:
-    branches: [ci/p11prov-a286e53]
+    branches: [ci/p11prov-a286e53, ci/p11prov-a286e53-kcv]
 
 permissions:
   contents: read
@@ -19,18 +19,23 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
       - name: Install dependencies
         run: |
           apt-get update -qq
           apt-get install -y --no-install-recommends git ca-certificates build-essential \
             autoconf automake libtool pkg-config libcppunit-dev libssl-dev openssl meson ninja-build
-          openssl version
+          gcc --version
+          g++ --version
+          openssl version -a
       - uses: actions/checkout@v6
         with:
           ref: a286e5374ef35581f9e3c4e8db36ac50b56f892f
           persist-credentials: false
-      - name: Build and require PASS from p11prov-test.sh
+      - name: Build external pkcs11-provider
         env:
           MODE: ${{ matrix.mode }}
         run: |
@@ -39,31 +44,70 @@ jobs:
           test "$(git -C "$provider" rev-parse HEAD)" = c7a5c8b62a0ff012b16574f01651254ef7e664ee
           meson_options=()
           if [[ "$MODE" == asan-ubsan ]]; then
-            # The provider must avoid RTLD_DEEPBIND when loading an ASan module.
             meson_options+=(-Db_sanitize=address -Db_lundef=false)
           fi
           meson setup "$provider/build" "$provider" "${meson_options[@]}"
           ninja -C "$provider/build" src/pkcs11.so
-          export PKCS11_PROVIDER_MODULE="$provider/build/src/pkcs11.so"
+          echo "PKCS11_PROVIDER_MODULE=$provider/build/src/pkcs11.so" >> "$GITHUB_ENV"
+      - name: Build candidate
+        env:
+          MODE: ${{ matrix.mode }}
+          CC: gcc
+          CXX: g++
+        run: |
+          export CFLAGS='-g -O1 -fno-omit-frame-pointer'
           if [[ "$MODE" == asan-ubsan ]]; then
-            export CFLAGS='-g -O2 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined'
-            export CXXFLAGS="$CFLAGS"
+            CFLAGS="$CFLAGS -fsanitize=address,undefined -fno-sanitize-recover=undefined"
           fi
+          export CXXFLAGS="$CFLAGS"
           ./autogen.sh
           ./configure --with-crypto-backend=openssl
+          cat config.h
           make -j"$(nproc)"
-
+      - name: Configure OpenSSL test executable
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
           if [[ "$MODE" == asan-ubsan ]]; then
-            runtime=$(gcc -print-file-name=libasan.so)
-            test -r "$runtime"
-            printf '#!/bin/sh\nexec env LD_PRELOAD="%s" /usr/bin/openssl "$@"\n' "$runtime" > "$RUNNER_TEMP/openssl-with-asan"
-            chmod +x "$RUNNER_TEMP/openssl-with-asan"
-            export OPENSSL="$RUNNER_TEMP/openssl-with-asan"
-            export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
+            echo "REVIEW_ASAN_RUNTIME=$(gcc -print-file-name=libasan.so)" >> "$GITHUB_ENV"
           fi
-          PKCS11_PROVIDER_DEBUG=level:1 make -C src/bin/util/test check TESTS=p11prov-test.sh || {
-            cat src/bin/util/test/p11prov-test.sh.log
+          cat > "$RUNNER_TEMP/openssl-test" <<'SH'
+          #!/bin/bash
+          # The provider must read the token module path from openssl.cnf.
+          unset PKCS11_PROVIDER_MODULE
+          if [[ -n ${REVIEW_ASAN_RUNTIME:-} ]]; then
+            export LD_PRELOAD="$REVIEW_ASAN_RUNTIME"
+          fi
+          /usr/bin/openssl "$@"
+          status=$?
+          printf 'openssl exit=%s %s\n' "$status" "$*" >> "$OPENSSL_STATUS_LOG"
+          exit "$status"
+          SH
+          chmod +x "$RUNNER_TEMP/openssl-test"
+          {
+            echo "OPENSSL=$RUNNER_TEMP/openssl-test"
+            echo "OPENSSL_STATUS_LOG=$RUNNER_TEMP/openssl-status.log"
+          } >> "$GITHUB_ENV"
+      - name: Require PASS from original p11prov-test.sh
+        run: |
+          make -C src/bin/util/test check TESTS=p11prov-test.sh || {
+            cat src/bin/util/test/p11prov-test.sh.log "$OPENSSL_STATUS_LOG"
             exit 1
           }
+          cat src/bin/util/test/p11prov-test.sh.log "$OPENSSL_STATUS_LOG"
           grep -Fx ':test-result: PASS' src/bin/util/test/p11prov-test.sh.trs
-          make check || { find . -name test-suite.log -exec cat {} \;; exit 1; }
+      - name: Run full test suite
+        run: |
+          make -k -j4 check || { find . -name test-suite.log -exec cat {} \;; exit 1; }
+      - name: Save logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.mode }}
+          path: |
+            config.h
+            config.log
+            **/test-suite.log
+            **/p11prov-test.sh.log
+            **/p11prov-test.sh.trs
+            ${{ runner.temp }}/openssl-status.log
