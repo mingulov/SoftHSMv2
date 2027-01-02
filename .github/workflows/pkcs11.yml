@@ -10,14 +10,15 @@ permissions:
 
 jobs:
   test:
-    name: ${{ matrix.id }}
+    name: ${{ matrix.ref || matrix.id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { id: release-2.7.0, crypto: openssl35, ref: 2.7.0, artifact: release-2.7.0 }
+          # The same id as the build that is compared with it.
+          - { id: openssl35, crypto: openssl35, ref: 2.7.0, artifact: release-2.7.0 }
           - { id: openssl35, crypto: openssl35, artifact: build-openssl35 }
           - { id: openssl40, crypto: openssl40, artifact: build-openssl40 }
           - { id: libressl, crypto: libressl, artifact: build-libressl }
