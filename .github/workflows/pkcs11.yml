@@ -77,7 +77,7 @@ jobs:
         run: |
           list=$(bash .github/prepare-softhsm.sh source/installed/lib/softhsm/libsofthsm2.so 3)
           echo "list=$list" >> "$GITHUB_OUTPUT"
-      - uses: p11lab/check@9fed3cf6a896a9b6b686b4902a24f17a5925a51b31fc6160c710b2c416fa1135 # before v0
+      - uses: p11lab/check@930b8bb228f00c3f62d18d9f3261b2834326ff3f3ba5e042a58a70d7c118c6b4 # before v0
         with:
           id: ${{ matrix.id }}
           module: source/installed/lib/softhsm/libsofthsm2.so
@@ -87,7 +87,8 @@ jobs:
           pin: ${{ env.TEST_PIN }}
           fetch-data: all
           profile: full
-          summary: "false"
+          # Below the comparisons there is the whole page of one build. All five would be too long.
+          summary: ${{ matrix.id == 'main-openssl35' && 'folded' || 'false' }}
           report-only: "true" # green when the run is complete, whatever it found
           artifact-name: ${{ matrix.artifact }}
 
@@ -105,7 +106,7 @@ jobs:
         with:
           name: build-openssl35
           path: main-openssl35
-      - uses: p11lab/check/compare@9fed3cf6a896a9b6b686b4902a24f17a5925a51b31fc6160c710b2c416fa1135 # before v0
+      - uses: p11lab/check/compare@930b8bb228f00c3f62d18d9f3261b2834326ff3f3ba5e042a58a70d7c118c6b4 # before v0
         with:
           reports: |
             release-2.7.0
@@ -118,7 +119,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: p11lab/check/compare@9fed3cf6a896a9b6b686b4902a24f17a5925a51b31fc6160c710b2c416fa1135 # before v0
+      - uses: p11lab/check/compare@930b8bb228f00c3f62d18d9f3261b2834326ff3f3ba5e042a58a70d7c118c6b4 # before v0
         with:
           artifacts: build-*
           expected: '["main-openssl35", "main-openssl40", "main-libressl", "main-awslc"]'
