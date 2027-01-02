@@ -77,7 +77,7 @@ jobs:
         run: |
           list=$(bash .github/prepare-softhsm.sh source/installed/lib/softhsm/libsofthsm2.so 3)
           echo "list=$list" >> "$GITHUB_OUTPUT"
-      - uses: p11lab/check@7b2b52d05f2a87ab8e3ab81c6092b2485891ed79baf14e52765145dac7e57bc6 # before v0
+      - uses: p11lab/check@9fed3cf6a896a9b6b686b4902a24f17a5925a51b31fc6160c710b2c416fa1135 # before v0
         with:
           id: ${{ matrix.id }}
           module: source/installed/lib/softhsm/libsofthsm2.so
@@ -105,7 +105,7 @@ jobs:
         with:
           name: build-openssl35
           path: main-openssl35
-      - uses: p11lab/check/compare@7b2b52d05f2a87ab8e3ab81c6092b2485891ed79baf14e52765145dac7e57bc6 # before v0
+      - uses: p11lab/check/compare@9fed3cf6a896a9b6b686b4902a24f17a5925a51b31fc6160c710b2c416fa1135 # before v0
         with:
           reports: |
             release-2.7.0
@@ -118,7 +118,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: p11lab/check/compare@7b2b52d05f2a87ab8e3ab81c6092b2485891ed79baf14e52765145dac7e57bc6 # before v0
+      - uses: p11lab/check/compare@9fed3cf6a896a9b6b686b4902a24f17a5925a51b31fc6160c710b2c416fa1135 # before v0
         with:
           artifacts: build-*
           expected: '["main-openssl35", "main-openssl40", "main-libressl", "main-awslc"]'
