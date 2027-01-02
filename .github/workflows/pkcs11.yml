@@ -1,0 +1,113 @@
+# Trial of p11lab/check in this fork. Two pages come out of it: what changed since release 2.7.0,
+# and how SoftHSM2 differs with OpenSSL, LibreSSL and AWS-LC.
+name: PKCS11
+on:
+  push:
+    branches: [p11lab-check-v0]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: release-2.7.0, crypto: openssl, ref: 2.7.0, artifact: release-2.7.0 }
+          - { id: openssl, crypto: openssl, artifact: build-openssl }
+          - { id: libressl, crypto: libressl, artifact: build-libressl }
+          - { id: awslc, crypto: awslc, artifact: build-awslc }
+    env:
+      TEST_PIN: "1234"
+      CRYPTO: ${{ github.workspace }}/crypto
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ matrix.ref && 'softhsm/SoftHSMv2' || github.repository }}
+          ref: ${{ matrix.ref || github.sha }}
+          path: source
+      - name: Crypto library from the cache
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: crypto
+          key: crypto-${{ matrix.crypto }}-${{ hashFiles('.github/build-crypto.sh') }}
+      - name: Build the crypto library
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        run: bash .github/build-crypto.sh ${{ matrix.crypto }} "$CRYPTO"
+      # Two jobs use OpenSSL. The second one to save it only gets a warning.
+      - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: crypto
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Build SoftHSM2
+        id: build
+        working-directory: source
+        env:
+          CXXFLAGS: -g -O2
+          LDFLAGS: -Wl,-rpath,${{ github.workspace }}/crypto/lib -L${{ github.workspace }}/crypto/lib
+          PKG_CONFIG_PATH: ${{ github.workspace }}/crypto/lib/pkgconfig
+        run: |
+          ./autogen.sh > /dev/null
+          ./configure --with-crypto-backend=openssl --with-openssl="$CRYPTO" --disable-p11-kit \
+            --prefix="$PWD/installed"
+          make -j"$(nproc)" install > build.log || { tail -50 build.log; exit 1; }
+          echo "$PWD/installed/bin" >> "$GITHUB_PATH"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          ldd installed/lib/softhsm/libsofthsm2.so
+      - name: Make three tokens
+        id: tokens
+        run: |
+          list=$(bash .github/prepare-softhsm.sh source/installed/lib/softhsm/libsofthsm2.so 3)
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+      - uses: p11lab/check@e7a75267b8dc63fe5c2cb925da0a6002a8135c778f61dd98293bc92c4a3be54d # before v0
+        with:
+          id: ${{ matrix.id }}
+          module: source/installed/lib/softhsm/libsofthsm2.so
+          sha: ${{ steps.build.outputs.sha }}
+          worker-config: ${{ steps.tokens.outputs.list }}
+          workers: "3"
+          pin: ${{ env.TEST_PIN }}
+          marker: not (stress or fuzz or slow)
+          fetch-data: wycheproof cctv acvp
+          profile: full
+          summary: "false"
+          artifact-name: ${{ matrix.artifact }}
+
+  since-release:
+    name: main against 2.7.0
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-2.7.0
+          path: release-2.7.0
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-openssl
+          path: main
+      - uses: p11lab/check/compare@e7a75267b8dc63fe5c2cb925da0a6002a8135c778f61dd98293bc92c4a3be54d # before v0
+        with:
+          reports: main
+          baseline: ./release-2.7.0
+          require-baseline: "true"
+
+  crypto:
+    name: OpenSSL, LibreSSL and AWS-LC
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: p11lab/check/compare@e7a75267b8dc63fe5c2cb925da0a6002a8135c778f61dd98293bc92c4a3be54d # before v0
+        with:
+          artifacts: build-*
+          expected: '["openssl", "libressl", "awslc"]'
+          jobs-result: ${{ needs.test.result }}
