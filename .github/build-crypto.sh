@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # build-crypto.sh NAME FOLDER: build one crypto library from source and install it in FOLDER.
-# The versions and checksums are those of ci.yml.
+# The versions, checksums and options are those of ci.yml.
 set -euo pipefail
 
-name=${1:?openssl, libressl or awslc}
+name=${1:?openssl35, openssl40, libressl or awslc}
 prefix=${2:?folder to install in}
 work=$(mktemp -d)
 cd "$work"
@@ -15,13 +15,21 @@ unpack() {
   tar -xf archive --strip-components=1
 }
 
+# openssl VERSION SHA256
+openssl() {
+  unpack "https://github.com/openssl/openssl/releases/download/openssl-$1/openssl-$1.tar.gz" "$2"
+  ./config shared zlib no-ssl3 no-weak-ssl-ciphers \
+    --prefix="$prefix" --openssldir="$prefix" --libdir=lib > build.log
+  make -j"$(nproc)" >> build.log
+  make install_sw >> build.log
+}
+
 case "$name" in
-  openssl)
-    unpack https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz \
-      809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
-    ./config shared no-tests --prefix="$prefix" --openssldir="$prefix/ssl" --libdir=lib > build.log
-    make -j"$(nproc)" >> build.log
-    make install_sw >> build.log
+  openssl35)
+    openssl 3.5.10 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+    ;;
+  openssl40)
+    openssl 4.0.4 88224ea8adb1e1802465e2c9095decc7ab8b44b55b9bcf734745bfc2acfa4cd2
     ;;
   libressl)
     unpack https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-4.4.1.tar.gz \

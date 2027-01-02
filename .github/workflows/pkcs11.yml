@@ -1,5 +1,5 @@
 # Trial of p11lab/check in this fork. Two pages come out of it: what changed since release 2.7.0,
-# and how SoftHSM2 differs with OpenSSL, LibreSSL and AWS-LC.
+# and how SoftHSM2 differs with OpenSSL 3.5, OpenSSL 4.0, LibreSSL and AWS-LC.
 name: PKCS11
 on:
   push:
@@ -12,13 +12,14 @@ jobs:
   test:
     name: ${{ matrix.id }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { id: release-2.7.0, crypto: openssl, ref: 2.7.0, artifact: release-2.7.0 }
-          - { id: openssl, crypto: openssl, artifact: build-openssl }
+          - { id: release-2.7.0, crypto: openssl35, ref: 2.7.0, artifact: release-2.7.0 }
+          - { id: openssl35, crypto: openssl35, artifact: build-openssl35 }
+          - { id: openssl40, crypto: openssl40, artifact: build-openssl40 }
           - { id: libressl, crypto: libressl, artifact: build-libressl }
           - { id: awslc, crypto: awslc, artifact: build-awslc }
     env:
@@ -40,7 +41,7 @@ jobs:
       - name: Build the crypto library
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: bash .github/build-crypto.sh ${{ matrix.crypto }} "$CRYPTO"
-      # Two jobs use OpenSSL. The second one to save it only gets a warning.
+      # Two jobs use OpenSSL 3.5. The second one to save it only gets a warning.
       - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
@@ -50,7 +51,7 @@ jobs:
         id: build
         working-directory: source
         env:
-          CXXFLAGS: -g -O2
+          CXXFLAGS: ${{ matrix.ref && '-g -O2' || '-g -O2 -Werror' }}
           LDFLAGS: -Wl,-rpath,${{ github.workspace }}/crypto/lib -L${{ github.workspace }}/crypto/lib
           PKG_CONFIG_PATH: ${{ github.workspace }}/crypto/lib/pkgconfig
         run: |
@@ -61,6 +62,14 @@ jobs:
           echo "$PWD/installed/bin" >> "$GITHUB_PATH"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           ldd installed/lib/softhsm/libsofthsm2.so
+      # Some tests name a length of 4 GiB, and SoftHSM2 then takes 16 GB, all that this computer has.
+      - name: More swap
+        run: |
+          sudo fallocate -l 12G /swap-more
+          sudo chmod 600 /swap-more
+          sudo mkswap /swap-more
+          sudo swapon /swap-more
+          free -m
       - name: Make three tokens
         id: tokens
         run: |
@@ -74,8 +83,7 @@ jobs:
           worker-config: ${{ steps.tokens.outputs.list }}
           workers: "3"
           pin: ${{ env.TEST_PIN }}
-          marker: not (stress or fuzz or slow)
-          fetch-data: wycheproof cctv acvp
+          fetch-data: all
           profile: full
           summary: "false"
           artifact-name: ${{ matrix.artifact }}
@@ -92,7 +100,7 @@ jobs:
           path: release-2.7.0
       - uses: actions/download-artifact@v8
         with:
-          name: build-openssl
+          name: build-openssl35
           path: main
       - uses: p11lab/check/compare@e7a75267b8dc63fe5c2cb925da0a6002a8135c778f61dd98293bc92c4a3be54d # before v0
         with:
@@ -101,7 +109,7 @@ jobs:
           require-baseline: "true"
 
   crypto:
-    name: OpenSSL, LibreSSL and AWS-LC
+    name: The crypto libraries
     needs: test
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -109,5 +117,5 @@ jobs:
       - uses: p11lab/check/compare@e7a75267b8dc63fe5c2cb925da0a6002a8135c778f61dd98293bc92c4a3be54d # before v0
         with:
           artifacts: build-*
-          expected: '["openssl", "libressl", "awslc"]'
+          expected: '["openssl35", "openssl40", "libressl", "awslc"]'
           jobs-result: ${{ needs.test.result }}
