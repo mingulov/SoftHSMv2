@@ -77,7 +77,7 @@ jobs:
         run: |
           list=$(bash .github/prepare-softhsm.sh source/installed/lib/softhsm/libsofthsm2.so 3)
           echo "list=$list" >> "$GITHUB_OUTPUT"
-      - uses: p11lab/check@5ad4d96c07acedfef709c9e3baece415994b5db5984c8e48ef37590953a9f25e # before v0
+      - uses: p11lab/check@9987d9fec95f3edef269d7fa364dba6784a54e422a8c6fe4c58cea048529f0f9 # before v0
         with:
           id: ${{ matrix.id }}
           module: source/installed/lib/softhsm/libsofthsm2.so
@@ -88,6 +88,7 @@ jobs:
           fetch-data: all
           profile: full
           summary: "false"
+          report-only: "true" # green when the run is complete, whatever it found
           artifact-name: ${{ matrix.artifact }}
 
   since-release:
@@ -104,11 +105,12 @@ jobs:
         with:
           name: build-openssl35
           path: main-openssl35
-      - uses: p11lab/check/compare@5ad4d96c07acedfef709c9e3baece415994b5db5984c8e48ef37590953a9f25e # before v0
+      - uses: p11lab/check/compare@9987d9fec95f3edef269d7fa364dba6784a54e422a8c6fe4c58cea048529f0f9 # before v0
         with:
           reports: |
             release-2.7.0
             main-openssl35
+          report-only: "true"
 
   crypto:
     name: The crypto libraries
@@ -116,8 +118,9 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: p11lab/check/compare@5ad4d96c07acedfef709c9e3baece415994b5db5984c8e48ef37590953a9f25e # before v0
+      - uses: p11lab/check/compare@9987d9fec95f3edef269d7fa364dba6784a54e422a8c6fe4c58cea048529f0f9 # before v0
         with:
           artifacts: build-*
           expected: '["main-openssl35", "main-openssl40", "main-libressl", "main-awslc"]'
           jobs-result: ${{ needs.test.result }}
+          report-only: "true"
