@@ -25,6 +25,8 @@ jobs:
     env:
       TEST_PIN: "1234"
       CRYPTO: ${{ github.workspace }}/crypto
+      # Release 2.7.0 crashes in more than ten tests of one file. Go on with the rest of the file.
+      P11TEST_MAX_CRASHES_PER_FILE: "0"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
